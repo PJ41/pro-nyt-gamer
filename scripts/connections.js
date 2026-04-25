@@ -10,7 +10,7 @@
     const CARDS_MODULE = '[class*="Cards-module_cardsContainer__"]';
     const ROW_ID = 'nyt-ext-connections-flex-row';
     const PANEL_ID = 'nyt-ext-connections-planner';
-    const PANEL_STYLE_ID = 'nyt-ext-connections-planner-style-v6';
+    const PANEL_STYLE_ID = 'nyt-ext-connections-planner-style-v9';
     /** Fixed column width: label + key + count. */
     const PANEL_WIDTH_PX = 200;
     /** Filled in injectPlannerStyles — soft active row tint by palette index. */
@@ -36,8 +36,19 @@
     const depleted = new Set();
     let activeColorIndex = 0;
     let submitting = false;
+    /** True only during the automatic 4th-group flow (after 3rd correct submit). */
+    let autoFinishingLastGroup = false;
 
     const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    /** Two rAFs so the browser can apply each selection before the next click. */
+    function waitForNextPaint() {
+        return new Promise((resolve) => {
+            requestAnimationFrame(() => {
+                requestAnimationFrame(resolve);
+            });
+        });
+    }
 
     /** Strips reset when the puzzle time / URL changes (SPA new day). */
     function getConnectionsPuzzleInstanceId() {
@@ -348,6 +359,88 @@
         return (v || '').trim();
     }
 
+    /** Unsolved play grid only — avoiding duplicate `card-label` nodes in solved areas (prevents mis-clicks / bad state). */
+    function getPlayAreaCardLabels() {
+        const root = getUnsolvedCardsRoot();
+        if (root) {
+            return Array.from(root.querySelectorAll(SEL.CARD_LABEL));
+        }
+        return Array.from(document.querySelectorAll(SEL.CARD_LABEL)).filter(
+            (l) => l.querySelector(SEL.CARD_INPUT) && document.querySelector(SEL.BOARD)?.contains(l)
+        );
+    }
+
+    function getWordsInPlay() {
+        return getPlayAreaCardLabels()
+            .map((l) => getWordFromLabel(l))
+            .filter(Boolean);
+    }
+
+    function getCardLabelsForWordsLeftToRight(words) {
+        if (words.length === 0) return [];
+        const byWord = new Map();
+        for (const lab of getPlayAreaCardLabels()) {
+            const w = getWordFromLabel(lab);
+            if (w) byWord.set(w, lab);
+        }
+        const ordered = [];
+        for (const w of words) {
+            if (byWord.has(w)) ordered.push(byWord.get(w));
+        }
+        ordered.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            if (Math.abs(ra.top - rb.top) > 20) {
+                return ra.top - rb.top;
+            }
+            return ra.left - rb.left;
+        });
+        return ordered;
+    }
+
+    function setWordsAsFullGroupInColor(words, colorIndex) {
+        for (const w of words) {
+            removeWordFromAllQueues(w);
+            assignment.delete(w);
+        }
+        colorQueues[colorIndex].length = 0;
+        for (const w of words) {
+            colorQueues[colorIndex].push(w);
+            assignment.set(w, colorIndex);
+        }
+        activeColorIndex = colorIndex;
+    }
+
+    /** Auto last group: left-to-right, one tile at a time takes the final planner color (e.g. purple) before we click. */
+    async function staggerLastGroupPlannerFillsLtr(remaining, lastColor) {
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            setWordsAsFullGroupInColor(remaining, lastColor);
+            paintAllTiles();
+            updatePanelUI();
+            return;
+        }
+        for (const w of remaining) {
+            removeWordFromAllQueues(w);
+            assignment.delete(w);
+        }
+        colorQueues[lastColor].length = 0;
+        activeColorIndex = lastColor;
+        const betweenMs = 220;
+        const orderLabels = getCardLabelsForWordsLeftToRight(remaining);
+        for (let i = 0; i < orderLabels.length; i++) {
+            const w = getWordFromLabel(orderLabels[i]);
+            if (w) {
+                setAssignment(w, lastColor);
+            }
+            paintAllTiles();
+            updatePanelUI();
+            if (i < orderLabels.length - 1) {
+                await delay(betweenMs);
+            }
+        }
+        await delay(200);
+    }
+
     function removeWordFromAllQueues(word) {
         for (const q of colorQueues) {
             const i = q.indexOf(word);
@@ -434,20 +527,10 @@
 
         label.style.transition = 'background-color 0.12s ease, color 0.12s ease';
         label.style.backgroundColor = baseFill;
-
-        if (!submitting) {
-            enforceReadableLabelText(label);
-        } else {
-            const input = label.querySelector(SEL.CARD_INPUT);
-            if (input) {
-                if (input.checked) {
-                    label.style.setProperty('outline', '3px solid #121213', 'important');
-                    label.style.setProperty('outline-offset', '-3px', 'important');
-                } else {
-                    label.style.outline = 'none';
-                }
-            }
-        }
+        /* Keep planner appearance during programmatic submit — do not mirror native checkbox “selection” outlines. */
+        label.style.setProperty('outline', 'none', 'important');
+        label.style.removeProperty('outline-offset');
+        enforceReadableLabelText(label);
     }
 
     function paintAllTiles() {
@@ -765,6 +848,9 @@
         if (document.getElementById(PANEL_STYLE_ID)) return;
         document.getElementById('nyt-ext-connections-planner-style-v4')?.remove();
         document.getElementById('nyt-ext-connections-planner-style-v5')?.remove();
+        document.getElementById('nyt-ext-connections-planner-style-v6')?.remove();
+        document.getElementById('nyt-ext-connections-planner-style-v7')?.remove();
+        document.getElementById('nyt-ext-connections-planner-style-v8')?.remove();
         const st = document.createElement('style');
         st.id = PANEL_STYLE_ID;
         const activeBlocks = SWATCH_ACTIVE.map(
@@ -875,6 +961,15 @@
   pointer-events: none !important;
   padding: 10px 12px !important;
   min-height: 40px !important;
+}
+[data-testid="connections-board"][data-nyt-ext-planner-submitting="1"] [data-testid="card-label"] {
+  outline: none !important;
+  box-shadow: none !important;
+}
+[data-testid="connections-board"][data-nyt-ext-planner-submitting="1"] [data-testid="card-input"]:focus,
+[data-testid="connections-board"][data-nyt-ext-planner-submitting="1"] [data-testid="card-input"]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         (document.head || document.documentElement).appendChild(st);
@@ -1059,18 +1154,29 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
 
         const gameSubmit = document.querySelector(SEL.SUBMIT);
         if (gameSubmit) {
-            const canSubmit =
-                !depleted.has(activeColorIndex) && countForColor(activeColorIndex) === 4;
-            if (!submitting) {
+            if (submitting) {
+                /* Do not set native `disabled` — a disabled <button> ignores programmatic click.
+                   Block the user with pointer-events only. */
+                gameSubmit.removeAttribute('disabled');
+                const subLabel = autoFinishingLastGroup ? 'Finishing…' : 'Submitting…';
+                styleGameSubmitButton(gameSubmit, { enabled: false, label: subLabel });
+                /* `styleGameSubmitButton` sets full cssText — re-apply so the user can’t double-click. */
+                gameSubmit.style.setProperty('pointer-events', 'none', 'important');
+            } else {
+                gameSubmit.style.removeProperty('pointer-events');
+                const canSubmit =
+                    !depleted.has(activeColorIndex) && countForColor(activeColorIndex) === 4;
                 if (canSubmit) {
                     const name = PALETTE[activeColorIndex].name;
                     gameSubmit.disabled = false;
+                    gameSubmit.removeAttribute('disabled');
                     styleGameSubmitButton(gameSubmit, {
                         enabled: true,
                         label: `Submit ${name}`,
                     });
                 } else if (depleted.size >= 4) {
                     gameSubmit.disabled = true;
+                    gameSubmit.setAttribute('disabled', 'true');
                     styleGameSubmitButton(gameSubmit, {
                         enabled: false,
                         label: 'Puzzle',
@@ -1079,6 +1185,7 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
                     const short = ['Ylw', 'Grn', 'Blu', 'Pur'][activeColorIndex] || 'Grp';
                     const dep = depleted.has(activeColorIndex);
                     gameSubmit.disabled = true;
+                    gameSubmit.setAttribute('disabled', 'true');
                     styleGameSubmitButton(gameSubmit, {
                         enabled: false,
                         label: dep ? 'Pick a color' : `Submit (need 4: ${short})`,
@@ -1110,22 +1217,49 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         }
     }
 
-    async function submitCurrentActiveColor() {
-        if (submitting) return;
-        const colorIndex = activeColorIndex;
-        if (depleted.has(colorIndex)) return;
-        if (countForColor(colorIndex) !== 4) return;
-        const words = colorQueues[colorIndex].slice();
+    function applySuccessfulSolve(colorIndex, words) {
+        tintSolvedGroupFor(colorIndex, words);
+        setTimeout(() => tintSolvedGroupFor(colorIndex, words), 400);
+        setTimeout(() => tintSolvedGroupFor(colorIndex, words), 900);
+        setTimeout(() => reapplySolvedTints(), 200);
+        depleted.add(colorIndex);
+        colorQueues[colorIndex].length = 0;
+        for (const [k, v] of [...assignment.entries()]) {
+            if (v === colorIndex) assignment.delete(k);
+        }
+        bumpActiveIfDepleted();
+    }
+
+    /**
+     * Drives the real game: deselect → select four (left-to-right for last group or queue order) → submit.
+     * @param {{ selectLtr?: boolean, stepMs?: number }} opt — `selectLtr` selects leftmost tile first, then +1 to the right.
+     */
+    async function performSubmitFlow(words, opt) {
+        const selectLtr = opt && opt.selectLtr;
+        const stepMs = (opt && opt.stepMs) != null ? opt.stepMs : 80;
         const deselectBtn = document.querySelector(SEL.DESELECT);
         const submitBtn = document.querySelector(SEL.SUBMIT);
-        if (!submitBtn) return;
-        submitting = true;
-        paintAllTiles();
-        updatePanelUI();
-        try {
-            if (deselectBtn) await simulateRealClick(deselectBtn);
-            await delay(100);
-            const labels = Array.from(document.querySelectorAll(SEL.CARD_LABEL));
+        if (!submitBtn) return false;
+        if (deselectBtn) await simulateRealClick(deselectBtn);
+        await delay(100);
+        if (selectLtr) {
+            const orderLabels = getCardLabelsForWordsLeftToRight(words);
+            for (let i = 0; i < orderLabels.length; i++) {
+                const target = orderLabels[i];
+                if (!target) continue;
+                const input = target.querySelector(SEL.CARD_INPUT);
+                if (input && !input.checked) {
+                    await simulateRealClick(target);
+                }
+                await waitForNextPaint();
+                if (i < orderLabels.length - 1) {
+                    await delay(Math.max(0, stepMs));
+                }
+            }
+            await waitForNextPaint();
+            await delay(120);
+        } else {
+            const labels = getPlayAreaCardLabels();
             for (const w of words) {
                 const target = labels.find((l) => getWordFromLabel(l) === w);
                 if (target) {
@@ -1134,33 +1268,68 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
                     await delay(80);
                 }
             }
-            let tries = 0;
-            while (submitBtn.disabled && tries++ < 50) await delay(40);
-            if (!submitBtn.disabled) {
-                await simulateRealClick(submitBtn);
+        }
+        let tries = 0;
+        while (submitBtn.disabled && tries++ < 50) await delay(40);
+        if (!submitBtn.disabled) {
+            await simulateRealClick(submitBtn);
+        }
+        await delay(500);
+        for (let pass = 0; pass < 24; pass++) {
+            if (!wordsStillInPlay(words)) {
+                return true;
             }
-            await delay(500);
-            let wasCorrect = false;
-            for (let pass = 0; pass < 24; pass++) {
-                if (!wordsStillInPlay(words)) {
-                    wasCorrect = true;
-                    break;
-                }
-                await delay(100);
+            await delay(100);
+        }
+        return false;
+    }
+
+    async function tryAutoFinishLastGroup() {
+        autoFinishingLastGroup = true;
+        try {
+            updatePanelUI();
+            await delay(280);
+            const remaining = getWordsInPlay();
+            if (remaining.length !== 4) return;
+            if ([0, 1, 2, 3].filter((i) => !depleted.has(i)).length !== 1) {
+                return;
             }
-            if (wasCorrect) {
-                tintSolvedGroupFor(colorIndex, words);
-                setTimeout(() => tintSolvedGroupFor(colorIndex, words), 400);
-                setTimeout(() => tintSolvedGroupFor(colorIndex, words), 900);
-                setTimeout(() => reapplySolvedTints(), 200);
-                depleted.add(colorIndex);
-                colorQueues[colorIndex].length = 0;
-                for (const [k, v] of [...assignment.entries()]) {
-                    if (v === colorIndex) assignment.delete(k);
-                }
-                bumpActiveIfDepleted();
+            const lastColor = firstAvailableColorIndex();
+            await staggerLastGroupPlannerFillsLtr(remaining, lastColor);
+            const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const stepMsLtr = reduced ? 90 : 240;
+            const flowOk = await performSubmitFlow(remaining, { selectLtr: true, stepMs: stepMsLtr });
+            if (flowOk) {
+                applySuccessfulSolve(lastColor, remaining);
             }
         } finally {
+            autoFinishingLastGroup = false;
+        }
+    }
+
+    async function submitCurrentActiveColor() {
+        if (submitting) return;
+        const colorIndex = activeColorIndex;
+        if (depleted.has(colorIndex)) return;
+        if (countForColor(colorIndex) !== 4) return;
+        const words = colorQueues[colorIndex].slice();
+        const board = document.querySelector(SEL.BOARD);
+        const submitBtn = document.querySelector(SEL.SUBMIT);
+        if (!submitBtn) return;
+        submitting = true;
+        if (board) board.setAttribute('data-nyt-ext-planner-submitting', '1');
+        paintAllTiles();
+        updatePanelUI();
+        try {
+            const wasCorrect = await performSubmitFlow(words);
+            if (wasCorrect) {
+                applySuccessfulSolve(colorIndex, words);
+                if (depleted.size === 3) {
+                    await tryAutoFinishLastGroup();
+                }
+            }
+        } finally {
+            if (board) board.removeAttribute('data-nyt-ext-planner-submitting');
             submitting = false;
             pruneGoneWords();
             paintAllTiles();
