@@ -39,6 +39,294 @@
 
     const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
+    /** Strips reset when the puzzle time / URL changes (SPA new day). */
+    function getConnectionsPuzzleInstanceId() {
+        const t = document.querySelector('time[datetime]');
+        if (t && t.getAttribute('datetime')) {
+            return `t:${t.getAttribute('datetime')}`;
+        }
+        if (location.search) return `u:${location.pathname}${location.search}`;
+        return `u:${location.pathname}`;
+    }
+
+    function countUnsolvedCardLabels() {
+        const board = document.querySelector(SEL.BOARD);
+        if (!board) return 0;
+        const list = board.querySelectorAll(
+            `fieldset [class*="cardsContainer"] ${SEL.CARD_LABEL}, [class*="cardsContainer"] ${SEL.CARD_LABEL}`
+        );
+        if (list.length) return list.length;
+        let n = 0;
+        for (const lab of board.querySelectorAll(SEL.CARD_LABEL)) {
+            if (lab.querySelector(SEL.CARD_INPUT)) n += 1;
+        }
+        return n;
+    }
+
+    function expectedSolvedGroupCountFromInPlay(nInPlay) {
+        if (nInPlay < 0 || nInPlay > 16) return -1;
+        const s = 16 - nInPlay;
+        if (s % 4 !== 0) return -1;
+        return s / 4;
+    }
+
+    function nearestPaletteIndexFromRgb(r, g, b) {
+        let best = 0;
+        let bestD = Infinity;
+        for (let i = 0; i < PALETTE.length; i++) {
+            const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(PALETTE[i].fill);
+            if (!m) continue;
+            const pr = parseInt(m[1], 16);
+            const pg = parseInt(m[2], 16);
+            const pb = parseInt(m[3], 16);
+            const d = (r - pr) * (r - pr) + (g - pg) * (g - pg) + (b - pb) * (b - pb);
+            if (d < bestD) {
+                bestD = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Classify a colored strip by hue — RGB distance alone maps NYT’s yellow to Green too often
+     * (both are high-G, similar brightness).
+     */
+    function paletteIndexFromRowRgb(r, g, b) {
+        const rn = r / 255;
+        const gn = g / 255;
+        const bn = b / 255;
+        const max = Math.max(rn, gn, bn);
+        const min = Math.min(rn, gn, bn);
+        const d = max - min;
+        if (d < 0.04) {
+            return nearestPaletteIndexFromRgb(r, g, b);
+        }
+        let h;
+        if (max === rn) {
+            h = 60 * (((gn - bn) / d) % 6);
+        } else if (max === gn) {
+            h = 60 * (2 + (rn - bn) / d);
+        } else {
+            h = 60 * (4 + (rn - gn) / d);
+        }
+        if (h < 0) h += 360;
+        if (h >= 360) h -= 360;
+        if (h < 0 || h >= 360 || Number.isNaN(h)) {
+            return nearestPaletteIndexFromRgb(r, g, b);
+        }
+        // NYT: yellow ≈ 45–60°; green chip (a0c35a) can reach ~160–165°; blue/purple are separate sectors
+        if (h >= 270 || h < 28) return 3;
+        if (h < 72) return 0;
+        if (h < 175) return 1;
+        if (h < 255) return 2;
+        return 3;
+    }
+
+    /**
+     * Read NYT's official 0–3 color (yellow, green, blue, purple) from a completed-group strip
+     * or any node we already tinted.
+     */
+    function readRgbFromBackground(el) {
+        if (!el) return null;
+        const s = getComputedStyle(el);
+        for (const prop of [s.backgroundColor, s.getPropertyValue('background')]) {
+            if (!prop || prop === 'none' || prop === 'transparent' || prop === 'rgba(0, 0, 0, 0)') {
+                continue;
+            }
+            const m = prop.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+            if (m) {
+                const r = +m[1];
+                const g = +m[2];
+                const b = +m[3];
+                if (r + g + b < 200) return null;
+                if (r > 250 && g > 250 && b > 250) return null;
+                return { r, g, b };
+            }
+        }
+        return null;
+    }
+
+    function readNytOfficialGroupColorIndexFromNode(node) {
+        if (!node) return null;
+        let n = node;
+        for (let d = 0; d < 6 && n; d++) {
+            if (n.hasAttribute && n.hasAttribute('data-nyt-ext-solved-tinted')) {
+                const t = n.getAttribute('data-nyt-ext-solved-tinted');
+                if (/^[0-3]$/.test(t)) return +t;
+            }
+            n = n.parentElement;
+        }
+
+        function fromRgbOrNull(rgb) {
+            if (!rgb) return null;
+            return paletteIndexFromRowRgb(rgb.r, rgb.g, rgb.b);
+        }
+
+        function readRgbChain(start) {
+            let el = start;
+            for (let d = 0; d < 6 && el; d++) {
+                const rgb = readRgbFromBackground(el);
+                const c = fromRgbOrNull(rgb);
+                if (c != null) return c;
+                el = el.parentElement;
+            }
+            const kids = Array.from(
+                (start && start.querySelectorAll('div, section, article, p, h2, h3, h4, span, header')) || []
+            )
+                .filter(
+                    (c) =>
+                        c && c !== start && !c.querySelector(SEL.CARD_INPUT) && !c.querySelector(SEL.CARD_LABEL)
+                )
+                .sort(
+                    (a, b) =>
+                        b.getBoundingClientRect().width * b.getBoundingClientRect().height -
+                        a.getBoundingClientRect().width * a.getBoundingClientRect().height
+                );
+            for (const c of kids.slice(0, 20)) {
+                if (c.children && c.children.length > 4) continue;
+                const t = fromRgbOrNull(readRgbFromBackground(c));
+                if (t != null) return t;
+            }
+            return null;
+        }
+        const fromRgb = readRgbChain(node);
+        if (fromRgb != null) return fromRgb;
+
+        n = node;
+        for (let d = 0; d < 3 && n; d++) {
+            const blob = `${(n.getAttribute && n.getAttribute('class')) || ''} ${n.className || ''}`.toLowerCase();
+            if (d > 0 && !/connection|solved|group|category|puzz|nyt|pzb|pzl|pzm|module|answer|reveal|banner|__[_a-z0-9]+__|board/.test(blob)) {
+                n = n.parentElement;
+                continue;
+            }
+            if (/\b(yellow|gold|amber|lemon)\b|__yellow|yellow__|groupyellow|solvedyellow/i.test(blob)) {
+                return 0;
+            }
+            if (/\b(green|jade|mint|sage|olive)\b|__green|green__|groupgreen|solvedgreen/i.test(blob)) {
+                return 1;
+            }
+            if (/\b(blue|navy|azure|indigo|periwinkle|sapphire|babyblue|sky)\b|__blue|blue__|groupblue|solvedblue/i.test(blob)) {
+                return 2;
+            }
+            if (/\b(purple|violet|magenta|plum|fuchsia|lavender|lilac|amethyst|orchid)\b|__purple|purple__|grouppurple|solvedpurple/i.test(
+                blob
+            )) {
+                return 3;
+            }
+            n = n.parentElement;
+        }
+        return null;
+    }
+
+    function roughWordTokensFromText(s) {
+        return (s || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter((w) => w.length > 1);
+    }
+
+    /**
+     * Horizontal solved strips above the play grid: not in the card container, not interactive tiles.
+     */
+    function collectSolvedGroupStripCandidates(board) {
+        const playRoot = getUnsolvedCardsRoot();
+        const cands = [];
+        const testTags = 'div,section,article,header,li,p,span';
+        for (const el of board.querySelectorAll(testTags)) {
+            if (playRoot && playRoot.contains(el)) continue;
+            if (el.querySelector(SEL.CARD_INPUT)) continue;
+            if (el.querySelector(SEL.CARD_LABEL)) continue;
+            const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (t.length < 8 || t.length > 900) continue;
+            if (/^create\s+four|four\s+group/i.test(t) && t.length < 60) continue;
+            if (/create|four group|group of four/i.test(t) && t.length < 100 && roughWordTokensFromText(t).length < 8) {
+                continue;
+            }
+            const toks = roughWordTokensFromText(t);
+            if (toks.length < 4 || toks.length > 35) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 100) continue;
+            if (r.height < 8 || r.height > 200) continue;
+            cands.push({ el, top: r.top, h: r.height, area: r.width * r.height });
+        }
+        cands.sort((a, b) => a.top - b.top || a.area - b.area);
+        const byBand = new Map();
+        for (const c of cands) {
+            const band = Math.round(c.top / 4);
+            if (!byBand.has(band)) {
+                byBand.set(band, []);
+            }
+            byBand.get(band).push(c);
+        }
+        const picked = [];
+        for (const band of Array.from(byBand.keys()).sort((a, b) => a - b)) {
+            const group = byBand.get(band) || [];
+            const inStripRange = group.filter((c) => c.h >= 12 && c.h <= 100);
+            if (!inStripRange.length) continue;
+            inStripRange.sort((a, b) => a.area - b.area);
+            picked.push(inStripRange[0].el);
+        }
+        return picked;
+    }
+
+    /**
+     * On first successful pass after load: if no completed rows, clear depletion; else deplete
+     * planner colors that match the DOM. Retries on later ticks if DOM is not ready.
+     */
+    function applyDepletedFromCompletedRowsOnGameLoad() {
+        if (submitting) return;
+        const board = document.querySelector(SEL.BOARD);
+        if (!board) return;
+        const puzzleId = getConnectionsPuzzleInstanceId();
+        if (board.dataset.nytExtPuzzleKeyForDomDeplete !== puzzleId) {
+            board.dataset.nytExtPuzzleKeyForDomDeplete = puzzleId;
+            board.dataset.nytExtDomDepleteFromLoad = '';
+        }
+        if (board.dataset.nytExtDomDepleteFromLoad === '1') return;
+
+        const nInPlay = countUnsolvedCardLabels();
+        if (nInPlay === 0) return;
+        const k = expectedSolvedGroupCountFromInPlay(nInPlay);
+        if (k < 0) return;
+
+        if (k === 0) {
+            depleted.clear();
+            for (const q of colorQueues) q.length = 0;
+            assignment.clear();
+            activeColorIndex = 0;
+            board.dataset.nytExtDomDepleteFromLoad = '1';
+            return;
+        }
+
+        const cands = collectSolvedGroupStripCandidates(board);
+        if (cands.length < k) return;
+
+        const topK = cands.slice(0, k);
+        const toDeplete = new Set();
+        for (const el of topK) {
+            const idx = readNytOfficialGroupColorIndexFromNode(el);
+            if (idx == null) return;
+            toDeplete.add(idx);
+        }
+        if (toDeplete.size !== k) return;
+
+        depleted.clear();
+        for (const c of toDeplete) {
+            depleted.add(c);
+            colorQueues[c].length = 0;
+        }
+        for (const w of [...assignment.keys()]) {
+            if (depleted.has(assignment.get(w))) {
+                removeWordFromAllQueues(w);
+                assignment.delete(w);
+            }
+        }
+        bumpActiveIfDepleted();
+        board.dataset.nytExtDomDepleteFromLoad = '1';
+    }
+
     function normWord(w) {
         return (w || '')
             .trim()
@@ -342,21 +630,22 @@
         return wordsNorm.every((n) => t.includes(n));
     }
 
-    /** Solved row — pick the strip that has all four words but is not part of the play grid. */
-    function tintSolvedGroupFor(colorIndex, words) {
-        const board = document.querySelector(SEL.BOARD);
-        if (!board) return;
+    /**
+     * Solved row strip in the DOM (NYT’s row for these four words). Used to read the official
+     * difficulty color, which is not always the same as the active planner color when submitting.
+     */
+    function findSolvedGroupStripNodeForWords(board, words) {
+        if (!board) return null;
         const NW = words.map((w) => normWord(w)).filter(Boolean);
-        if (NW.length !== 4) return;
-        const fill = PALETTE[colorIndex].fill;
-        const edge = PALETTE[colorIndex].edge;
+        if (NW.length !== 4) return null;
         const hash = words.join('\u0001');
-
+        for (const el of board.querySelectorAll('[data-nyt-ext-solved-words]')) {
+            if (el.getAttribute('data-nyt-ext-solved-words') === hash) return el;
+        }
         const cands = board.querySelectorAll('div, section, article, li, header, p, h2, h3, h4, span');
         let best = null;
         let bestScore = -1;
         for (const el of cands) {
-            if (el.getAttribute('data-nyt-ext-solved-words') === hash) return;
             if (el.getAttribute('data-nyt-ext-solved-tinted')) continue;
             if (el.querySelector(SEL.CARD_INPUT)) continue;
             if (el.querySelector(SEL.CARD_LABEL)) continue;
@@ -375,7 +664,6 @@
         if (!best) {
             let minA = Infinity;
             for (const el of cands) {
-                if (el.getAttribute('data-nyt-ext-solved-words') === hash) return;
                 if (el.querySelector(SEL.CARD_INPUT) || el.querySelector(SEL.CARD_LABEL)) continue;
                 if (!elementHasSolvedWords(el, NW)) continue;
                 if (el.getAttribute('data-nyt-ext-solved-tinted')) continue;
@@ -388,8 +676,7 @@
                 }
             }
         }
-        if (!best) return;
-
+        if (!best) return null;
         let node = best;
         for (let i = 0; i < 5; i++) {
             const p = node.parentElement;
@@ -402,8 +689,22 @@
                 }
             }
         }
+        return node;
+    }
 
-        node.setAttribute('data-nyt-ext-solved-words', hash);
+    /** Solved row — pick the strip that has all four words but is not part of the play grid. */
+    function tintSolvedGroupFor(colorIndex, words) {
+        const board = document.querySelector(SEL.BOARD);
+        if (!board) return;
+        if (words.length !== 4) return;
+        const fill = PALETTE[colorIndex].fill;
+        const edge = PALETTE[colorIndex].edge;
+        const hash = words.join('\u0001');
+        const node = findSolvedGroupStripNodeForWords(board, words);
+        if (!node) return;
+        if (node.getAttribute('data-nyt-ext-solved-words') !== hash) {
+            node.setAttribute('data-nyt-ext-solved-words', hash);
+        }
         node.setAttribute('data-nyt-ext-solved-tinted', String(colorIndex));
         const paintBlock = (el) => {
             if (!el) return;
@@ -843,15 +1144,15 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
             for (let pass = 0; pass < 24; pass++) {
                 if (!wordsStillInPlay(words)) {
                     wasCorrect = true;
-                    tintSolvedGroupFor(colorIndex, words);
-                    setTimeout(() => tintSolvedGroupFor(colorIndex, words), 400);
-                    setTimeout(() => tintSolvedGroupFor(colorIndex, words), 900);
-                    setTimeout(() => reapplySolvedTints(), 200);
                     break;
                 }
                 await delay(100);
             }
             if (wasCorrect) {
+                tintSolvedGroupFor(colorIndex, words);
+                setTimeout(() => tintSolvedGroupFor(colorIndex, words), 400);
+                setTimeout(() => tintSolvedGroupFor(colorIndex, words), 900);
+                setTimeout(() => reapplySolvedTints(), 200);
                 depleted.add(colorIndex);
                 colorQueues[colorIndex].length = 0;
                 for (const [k, v] of [...assignment.entries()]) {
@@ -922,6 +1223,7 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         }
         pruneGoneWords();
         if (!submitting) {
+            applyDepletedFromCompletedRowsOnGameLoad();
             paintAllTiles();
         }
         ensureBoardAndPlannerRow(board, document.getElementById(PANEL_ID));
