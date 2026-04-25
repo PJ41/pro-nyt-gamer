@@ -24,6 +24,15 @@
                 "scripts/main.js",
                 "scripts/pips.js"
             ]
+        },
+        {
+            "matches": [
+                "https://www.nytimes.com/games/connections*"
+            ],
+            "js": [
+                "scripts/main.js",
+                "scripts/connections.js"
+            ]
         }
     ],
     "web_accessible_resources": [
