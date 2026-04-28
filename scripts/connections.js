@@ -348,8 +348,12 @@
     async function simulateRealClick(element) {
         if (!element) return;
         const opts = { bubbles: true, cancelable: true, view: window };
-        element.dispatchEvent(new PointerEvent('pointerdown', opts));
-        element.dispatchEvent(new PointerEvent('pointerup', opts));
+        try {
+            element.dispatchEvent(new PointerEvent('pointerdown', opts));
+            element.dispatchEvent(new PointerEvent('pointerup', opts));
+        } catch {
+            /* Fallback for environments where synthetic PointerEvent dispatch is blocked. */
+        }
         element.click();
     }
 
@@ -374,6 +378,30 @@
         return getPlayAreaCardLabels()
             .map((l) => getWordFromLabel(l))
             .filter(Boolean);
+    }
+
+    function getCheckedPlayLabels() {
+        return getPlayAreaCardLabels().filter((l) => {
+            const input = l.querySelector(SEL.CARD_INPUT);
+            return !!(input && input.checked);
+        });
+    }
+
+    function getCheckedPlayWords() {
+        return getCheckedPlayLabels()
+            .map((l) => getWordFromLabel(l))
+            .filter(Boolean);
+    }
+
+    function sameWordSet(a, b) {
+        if (a.length !== b.length) return false;
+        const sa = new Set(a.map((w) => normWord(w)));
+        const sb = new Set(b.map((w) => normWord(w)));
+        if (sa.size !== sb.size) return false;
+        for (const w of sa) {
+            if (!sb.has(w)) return false;
+        }
+        return true;
     }
 
     function getCardLabelsForWordsLeftToRight(words) {
@@ -1197,13 +1225,16 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         if (gameDeselect) {
             gameDeselect.removeAttribute('disabled');
             gameDeselect.style.opacity = '1';
+            gameDeselect.style.pointerEvents = 'auto';
         }
     }
 
     function interceptInput(e) {
         if (submitting) return;
         if (depleted.has(activeColorIndex)) return;
-        const label = e.target.closest(SEL.CARD_LABEL);
+        const tgt = e.target;
+        if (!(tgt instanceof Element)) return;
+        const label = tgt.closest(SEL.CARD_LABEL);
         if (!label) return;
         e.preventDefault();
         e.stopPropagation();
@@ -1230,6 +1261,25 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         bumpActiveIfDepleted();
     }
 
+
+    async function recoverAfterFailedSubmitAttempt() {
+        const deselectBtn = document.querySelector(SEL.DESELECT);
+        if (deselectBtn) {
+            await simulateRealClick(deselectBtn);
+            await delay(80);
+        }
+        // Hard clear lingering native checks that can corrupt the next scripted submit.
+        for (let pass = 0; pass < 3; pass++) {
+            const checked = getCheckedPlayLabels();
+            if (!checked.length) break;
+            for (const lab of checked) {
+                await simulateRealClick(lab);
+                await delay(30);
+            }
+            await delay(60);
+        }
+    }
+
     /**
      * Drives the real game: deselect → select four (left-to-right for last group or queue order) → submit.
      * @param {{ selectLtr?: boolean, stepMs?: number }} opt — `selectLtr` selects leftmost tile first, then +1 to the right.
@@ -1240,40 +1290,82 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         const deselectBtn = document.querySelector(SEL.DESELECT);
         const submitBtn = document.querySelector(SEL.SUBMIT);
         if (!submitBtn) return false;
-        if (deselectBtn) await simulateRealClick(deselectBtn);
-        await delay(100);
-        if (selectLtr) {
-            const orderLabels = getCardLabelsForWordsLeftToRight(words);
-            for (let i = 0; i < orderLabels.length; i++) {
-                const target = orderLabels[i];
-                if (!target) continue;
-                const input = target.querySelector(SEL.CARD_INPUT);
-                if (input && !input.checked) {
-                    await simulateRealClick(target);
+
+        async function clearAnyChecked() {
+            if (deselectBtn) await simulateRealClick(deselectBtn);
+            await delay(100);
+            for (let pass = 0; pass < 2; pass++) {
+                const checked = getCheckedPlayLabels();
+                if (!checked.length) break;
+                for (const lab of checked) {
+                    await simulateRealClick(lab);
+                    await delay(40);
+                }
+                await delay(80);
+            }
+        }
+
+        async function selectTargetWordsOnce() {
+            if (selectLtr) {
+                const orderLabels = getCardLabelsForWordsLeftToRight(words);
+                for (let i = 0; i < orderLabels.length; i++) {
+                    const target = orderLabels[i];
+                    if (!target) continue;
+                    const input = target.querySelector(SEL.CARD_INPUT);
+                    if (input && !input.checked) {
+                        await simulateRealClick(target);
+                        await waitForNextPaint();
+                        if (!input.checked) {
+                            await simulateRealClick(target);
+                        }
+                    }
+                    await waitForNextPaint();
+                    if (i < orderLabels.length - 1) {
+                        await delay(Math.max(0, stepMs));
+                    }
                 }
                 await waitForNextPaint();
-                if (i < orderLabels.length - 1) {
-                    await delay(Math.max(0, stepMs));
-                }
-            }
-            await waitForNextPaint();
-            await delay(120);
-        } else {
-            const labels = getPlayAreaCardLabels();
-            for (const w of words) {
-                const target = labels.find((l) => getWordFromLabel(l) === w);
-                if (target) {
-                    const input = target.querySelector(SEL.CARD_INPUT);
-                    if (input && !input.checked) await simulateRealClick(target);
-                    await delay(80);
+                await delay(120);
+            } else {
+                const labels = getPlayAreaCardLabels();
+                for (const w of words) {
+                    const target = labels.find((l) => getWordFromLabel(l) === w);
+                    if (target) {
+                        const input = target.querySelector(SEL.CARD_INPUT);
+                        if (input && !input.checked) {
+                            await simulateRealClick(target);
+                            await waitForNextPaint();
+                            if (!input.checked) {
+                                await simulateRealClick(target);
+                            }
+                        }
+                        await delay(80);
+                    }
                 }
             }
         }
+
+        // Attempt selection twice max: if stale checks leak in, clear and rebuild once.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            await clearAnyChecked();
+            await selectTargetWordsOnce();
+            const checkedWords = getCheckedPlayWords();
+            if (sameWordSet(checkedWords, words)) {
+                break;
+            }
+            if (attempt === 1) {
+                return false;
+            }
+        }
+
         let tries = 0;
-        while (submitBtn.disabled && tries++ < 50) await delay(40);
+        while (submitBtn.disabled && tries++ < 120) await delay(40);
         if (!submitBtn.disabled) {
             await simulateRealClick(submitBtn);
+        } else {
+            return false;
         }
+
         await delay(500);
         for (let pass = 0; pass < 24; pass++) {
             if (!wordsStillInPlay(words)) {
@@ -1321,12 +1413,19 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         paintAllTiles();
         updatePanelUI();
         try {
-            const wasCorrect = await performSubmitFlow(words);
+            let wasCorrect = false;
+            try {
+                wasCorrect = await performSubmitFlow(words);
+            } catch {
+                wasCorrect = false;
+            }
             if (wasCorrect) {
                 applySuccessfulSolve(colorIndex, words);
                 if (depleted.size === 3) {
                     await tryAutoFinishLastGroup();
                 }
+            } else {
+                await recoverAfterFailedSubmitAttempt();
             }
         } finally {
             if (board) board.removeAttribute('data-nyt-ext-planner-submitting');
@@ -1369,6 +1468,19 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
                     }
                     updatePanelUI();
                     paintAllTiles();
+                    return;
+                }
+                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !submitting) {
+                    const t = e.target;
+                    const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
+                    if (tag === 'input' || tag === 'textarea' || tag === 'select' || (t && t.isContentEditable)) {
+                        return;
+                    }
+                    if (!depleted.has(activeColorIndex) && countForColor(activeColorIndex) === 4) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void submitCurrentActiveColor();
+                    }
                 }
             });
             gameSubmit.addEventListener(
