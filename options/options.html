@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pro NYT Gamer</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+            font-size: 14px;
+            line-height: 1.45;
+        }
+        body {
+            margin: 0;
+            padding: 20px 22px 28px;
+            max-width: 420px;
+        }
+        h1 {
+            font-size: 15px;
+            font-weight: 700;
+            margin: 0 0 14px;
+            letter-spacing: 0.02em;
+        }
+        .hint {
+            font-size: 12px;
+            opacity: 0.72;
+            margin: 0 0 18px;
+        }
+        fieldset {
+            border: 1px solid rgba(127, 127, 127, 0.35);
+            border-radius: 10px;
+            padding: 12px 14px 14px;
+            margin: 0 0 14px;
+        }
+        legend {
+            padding: 0 6px;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            opacity: 0.85;
+        }
+        label.row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            cursor: pointer;
+            margin: 0 0 10px;
+            user-select: none;
+        }
+        label.row:last-child {
+            margin-bottom: 0;
+        }
+        label.row input {
+            margin-top: 3px;
+            flex-shrink: 0;
+        }
+        .sub {
+            margin: 12px 0 0 24px;
+            padding: 10px 12px;
+            border: 1px solid rgba(127, 127, 127, 0.22);
+            border-radius: 8px;
+            background: rgba(127, 127, 127, 0.05);
+        }
+        .sub-title {
+            margin: 0 0 7px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            opacity: 0.72;
+        }
+        .sub label.row {
+            margin-left: 0;
+        }
+        label.dimmed {
+            opacity: 0.48;
+            cursor: not-allowed;
+        }
+        label.dimmed input {
+            cursor: not-allowed;
+        }
+    </style>
+</head>
+<body>
+    <h1>Features</h1>
+    <p class="hint">Reload an open NYT game tab after changing Pips or Connections so the page picks up the new setting.</p>
+
+    <fieldset>
+        <legend>Games</legend>
+        <label class="row">
+            <input type="checkbox" id="opt-connections" />
+            <span>Connections — color planner and scripted submits</span>
+        </label>
+
+        <div class="sub" id="connections-sub">
+            <p class="sub-title">Connections option</p>
+            <label class="row" id="label-auto-last">
+                <input type="checkbox" id="opt-auto-last" />
+                <span>Auto-complete last category</span>
+            </label>
+        </div>
+
+        <label class="row pips-row">
+            <input type="checkbox" id="opt-pips" />
+            <span>Pips — domino pip inventory beside the tray</span>
+        </label>
+    </fieldset>
+
+    <script src="../scripts/main.js"></script>
+    <script src="options.js"></script>
+</body>
+</html>

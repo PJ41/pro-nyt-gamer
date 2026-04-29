@@ -1,4 +1,22 @@
-(function initConnectionsPlanner() {
+(async function initConnectionsPlanner() {
+    let autoCompleteLastCategory = false;
+
+    function refreshAutoCompleteFlag(settings) {
+        autoCompleteLastCategory = !!(settings.connectionsEnabled && settings.connectionsAutoCompleteLast);
+    }
+
+    const initial = await window.NYT_EXT.loadExtensionSettings();
+    if (!initial.connectionsEnabled) {
+        return;
+    }
+    refreshAutoCompleteFlag(initial);
+
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== 'sync') return;
+        if (!changes.connectionsEnabled && !changes.connectionsAutoCompleteLast) return;
+        window.NYT_EXT.loadExtensionSettings().then(refreshAutoCompleteFlag);
+    });
+
     const SEL = {
         BOARD: '[data-testid="connections-board"]',
         CARD_LABEL: '[data-testid="card-label"]',
@@ -1421,7 +1439,7 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
             }
             if (wasCorrect) {
                 applySuccessfulSolve(colorIndex, words);
-                if (depleted.size === 3) {
+                if (depleted.size === 3 && autoCompleteLastCategory) {
                     await tryAutoFinishLastGroup();
                 }
             } else {
@@ -1528,3 +1546,4 @@ ${activeBlocks}`.replace(/\n\s+\n/g, '\n');
         { passive: true }
     );
 })();
+

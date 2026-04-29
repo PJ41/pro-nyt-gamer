@@ -1,4 +1,9 @@
 (async function initPips() {
+    const settings = await window.NYT_EXT.loadExtensionSettings();
+    if (!settings.pipsEnabled) {
+        return;
+    }
+
     const TRAY_CONTAINER = '[class*="Tray-module_trayContainer__"]';
     const TRAY_INNER = '[class*="Tray-module_tray__"]';
     const HALF_SELECTOR = '[class*="Domino-module_halfDomino__"]';

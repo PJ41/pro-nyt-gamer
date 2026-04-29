@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pro NYT Gamer</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+            font-size: 13px;
+            line-height: 1.4;
+        }
+        body {
+            margin: 0;
+            width: 310px;
+            padding: 12px;
+        }
+        h1 {
+            margin: 0 0 10px;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+        }
+        .hint {
+            margin: 0 0 10px;
+            font-size: 11px;
+            opacity: 0.75;
+        }
+        .group {
+            border: 1px solid rgba(127, 127, 127, 0.35);
+            border-radius: 10px;
+            padding: 10px;
+        }
+        .row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin: 0 0 8px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .row:last-child {
+            margin-bottom: 0;
+        }
+        .row input {
+            margin-top: 2px;
+            flex-shrink: 0;
+        }
+        .sub {
+            margin: 8px 0 0 22px;
+            padding: 8px 10px;
+            border: 1px solid rgba(127, 127, 127, 0.22);
+            border-radius: 8px;
+            background: rgba(127, 127, 127, 0.06);
+        }
+        .sub-title {
+            margin: 0 0 6px;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            opacity: 0.72;
+        }
+        .sub .row {
+            margin-left: 0;
+        }
+        .dimmed {
+            opacity: 0.48;
+            cursor: not-allowed;
+        }
+        .dimmed input {
+            cursor: not-allowed;
+        }
+        .footer {
+            margin-top: 10px;
+            font-size: 10px;
+            opacity: 0.65;
+        }
+        .pips-row {
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Quick Features</h1>
+    <p class="hint">Connections and Pips toggles apply after reloading an open game tab.</p>
+
+    <div class="group">
+        <label class="row">
+            <input type="checkbox" id="opt-connections" />
+            <span>Connections</span>
+        </label>
+
+        <div class="sub">
+            <p class="sub-title">Connections option</p>
+            <label class="row" id="label-auto-last">
+                <input type="checkbox" id="opt-auto-last" />
+                <span>Auto-complete last category</span>
+            </label>
+        </div>
+
+        <label class="row pips-row">
+            <input type="checkbox" id="opt-pips" />
+            <span>Pips</span>
+        </label>
+    </div>
+
+    <p class="footer">Need more room? Open Extension Options.</p>
+
+    <script src="../scripts/main.js"></script>
+    <script src="popup.js"></script>
+</body>
+</html>
